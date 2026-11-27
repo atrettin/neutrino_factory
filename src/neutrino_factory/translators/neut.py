@@ -50,6 +50,18 @@ NEUT6_CONFIG_VERSIONS: dict[str, dict[str, Any]] = {
 }
 
 
+def _free_protons(protons: int, neutrons: int) -> int:
+    """Number of the target's protons NEUT must model as free.
+
+    NEUT has no one-nucleon nucleus: hydrogen is a free proton, as in its own
+    H2O and CH cards, and is recognized only as ``NUMBNDP 0, NUMBNDN 0,
+    NUMFREP 1, NUMATOM 1`` (``nesetfgparams.F``). Declaring it as one *bound*
+    proton aborts in the nuclear-density setup (``nrrodis.F``). Every other
+    target is a pure nucleus with no free protons.
+    """
+    return 1 if (protons, neutrons) == (1, 0) else 0
+
+
 def _merge(base: dict[str, Any], overrides: dict[str, Any]) -> None:
     """Recursively merge ``overrides`` into ``base`` in place."""
     for key, value in overrides.items():
@@ -250,10 +262,12 @@ class NeutTranslator(ConfigTranslator):
         framework's own settings are given here; the config version's model
         overrides (:data:`NEUT6_CONFIG_VERSIONS`) are merged in by the caller. The
         settings mirror :meth:`_card` key for key: histogram flux in GeV,
-        ``RANFILE`` seed, fixed vertex and direction, pure nucleus, FSI on, and
-        the weak current through per-mode scaling. The output format must be
-        pinned: NEUT 6 defaults to NuHepMC, and nf_flatten.C reads NeutVect.
+        ``RANFILE`` seed, fixed vertex and direction, pure nucleus (hydrogen as
+        a free proton), FSI on, and the weak current through per-mode scaling.
+        The output format must be pinned: NEUT 6 defaults to NuHepMC, and
+        nf_flatten.C reads NeutVect.
         """
+        free = _free_protons(protons, neutrons)
         card: dict[str, Any] = {
             "neut": {
                 "number_of_events": int(task["event_count"]),
@@ -270,8 +284,8 @@ class NeutTranslator(ConfigTranslator):
                 },
                 "target": {
                     "num_nucleons": protons + neutrons,
-                    "num_bound_protons": protons,
-                    "num_free_protons": 0,
+                    "num_bound_protons": protons - free,
+                    "num_free_protons": free,
                     "hadron_FSI": {
                         "pion_cascade": {"pion_rescattering": "on"},
                         "nucleon_cascade": {"nucleon_rescattering": "on"},
@@ -332,6 +346,7 @@ class NeutTranslator(ConfigTranslator):
         slot, which is how a single current is selected (see
         ``CRS_SLOT_CURRENTS``).
         """
+        free = _free_protons(protons, neutrons)
         card: dict[str, Any] = {
             "EVCT-NEVT": int(task["event_count"]),
             "EVCT-IDPT": probe_pdg(particle, "NEUT"),
@@ -346,10 +361,8 @@ class NeutTranslator(ConfigTranslator):
             "EVCT-HISTNM": f"'{FLUX_HIST}'",
             "EVCT-INMEV": 0,
             "NEUT-NUMBNDN": neutrons,
-            "NEUT-NUMBNDP": protons,
-            # The framework's targets are all pure nuclei (no free-proton
-            # component as in a CH or H2O composite target).
-            "NEUT-NUMFREP": 0,
+            "NEUT-NUMBNDP": protons - free,
+            "NEUT-NUMFREP": free,
             "NEUT-NUMATOM": protons + neutrons,
             "NEUT-MODE": 0,
             "NEUT-RAND": 0,
@@ -369,6 +382,11 @@ class NeutTranslator(ConfigTranslator):
                 CRS_SLOT_CURRENTS["nubar"], current
             )
         card.update(CONFIG_VERSION_CARDS[config_version])
+        if free:
+            # 5.4.2's default 2p2h model (hadron tensor, MDL2P2H 2) is evaluated for
+            # every target and exits on A=1, which has no tensor; the Nieves tables
+            # (1) give zero below A=10, as 2p2h on a free proton must be.
+            card["NEUT-MDL2P2H"] = 1
         return card
 
     def compute_xsec_weight(

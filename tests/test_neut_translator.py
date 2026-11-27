@@ -73,6 +73,21 @@ class NeutTranslatorTests(unittest.TestCase):
         self.assertEqual(card["NEUT-NUMBNDN"], 22)
         self.assertEqual(card["NEUT-NUMATOM"], 40)
 
+    def test_hydrogen_is_one_free_proton(self) -> None:
+        # The only target form NEUT recognizes as hydrogen (nesetfgparams.F);
+        # one bound proton instead aborts in nrrodis.F.
+        card = NeutTranslator().translate(_config(nucleus="H1"), _task())["neut_card"]
+        self.assertEqual(card["NEUT-NUMBNDP"], 0)
+        self.assertEqual(card["NEUT-NUMBNDN"], 0)
+        self.assertEqual(card["NEUT-NUMFREP"], 1)
+        self.assertEqual(card["NEUT-NUMATOM"], 1)
+        # 5.4.2's default 2p2h model exits on A=1; the Nieves tables give zero.
+        self.assertEqual(card["NEUT-MDL2P2H"], 1)
+
+    def test_nuclei_keep_the_default_2p2h_model(self) -> None:
+        card = NeutTranslator().translate(_config(), _task())["neut_card"]
+        self.assertNotIn("NEUT-MDL2P2H", card)
+
     def test_config_version_selects_model_parameters(self) -> None:
         card = NeutTranslator().translate(_config(), _task())["neut_card"]
         self.assertEqual(card["NEUT-MDLQE"], 2002)
@@ -243,6 +258,14 @@ class Neut6TomlCardTests(unittest.TestCase):
         fsi = card["target"]["hadron_FSI"]
         self.assertEqual(fsi["pion_cascade"]["pion_rescattering"], "on")
         self.assertEqual(fsi["nucleon_cascade"]["nucleon_rescattering"], "on")
+
+    def test_hydrogen_is_one_free_proton(self) -> None:
+        # NEUT 6 derives numbndn = num_nucleons - num_bound_protons; the build
+        # patches readcard.cc so that this one combination keeps numbndn at 0.
+        target = self._parsed(nucleus="H1")["target"]
+        self.assertEqual(target["num_nucleons"], 1)
+        self.assertEqual(target["num_bound_protons"], 0)
+        self.assertEqual(target["num_free_protons"], 1)
 
     def test_b25_is_shipped_defaults_plus_hybrid_fsi_pauli_blocking(self) -> None:
         card = self._parsed()
