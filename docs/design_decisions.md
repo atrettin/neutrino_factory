@@ -873,3 +873,20 @@ name for different physics.
 
 **Ruled out.** *Keeping `default` as an alias of `b25`.* That would bring back
 the ambiguity that the rename removes.
+
+## GENIE 2 gets its DIS PDF from LHAPDF 5 (2026-11)
+
+**Context.** GENIE 2.12.8's default DIS structure functions read their PDF
+through `genie::PDFLIB`, which needs LHAPDF 5. A build without it does not fail;
+every DIS cross section and DIS kinematics draw then uses garbage
+([GENIE 2](generators/genie.md#genie-2-r-2_12_8)).
+
+**The decision.** The GENIE 2 image builds LHAPDF 5.9.1 and links it, and the
+wrappers point `LHAPATH` at the `GRV98lo_patched` grid GENIE ships. This is the
+configuration the FNAL 2.12.8 splines were made with, so events and the staged
+splines share one PDF path.
+
+**Ruled out.** *Switching the `Default` `PDF-Set` to the built-in
+`genie::GRV98LO`.* It is a two-line config change and needs no LHAPDF, but it
+is a different interpolation of the same grid from the one the FNAL splines
+used, and it changes GENIE 2's shipped configuration.
