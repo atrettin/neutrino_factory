@@ -199,6 +199,23 @@ NEUT has no reweight support in this framework.
   ([upstream issue 4](#upstream-issues), [Validation](#dis-lepton-angle-cut)).
   5.4.2's `nejet.F` has no forward cut, only a backward one (`COSTH < -0.75`);
   its high-energy DIS kinematics have not been measured.
+- **NEUT 5.4.2 rejects W184 and ν_τ**, and exits with status 0 when it does:
+  `This target, IZ= 74 is not supported yet, see nesetfgparams.F` and
+  `IDPT in the card was set to 16 but this should be +-12, +-14` (pilot
+  `keystone_prod_v3_neut_pilot` and local runs, 2026-12-01). No `events.neut.root`
+  is written, and the adapter fails the task with "neutroot2 wrote no
+  events.neut.root". 5.7.0 generates no events on W184 either. 6.2.4 runs W184
+  for ν_e and ν_μ. 6.2.4 ν_τ on H1 ran 69 minutes of CPU without writing an event
+  (local, 2026-12-01); its nuclear targets were not tested.
+- **NEUT 5.4.2 can hang forever in 2p2h for antineutrinos.** `HT2p2h::GenerateVectors`
+  (`src/ht2p2h/src/HT2p2h.C`) declares its retry counter `int ntry;` without
+  initializing it, and gives up only after `ntry > 10`; starting from a negative
+  garbage value it loops on `HT2p2h: Retry different R` for up to ~2³¹ tries. In
+  `keystone_prod_v3_neut_pilot` (1e5 events per task) 20 of the 80 ν̄_μ/ν̄_e tasks
+  on C12, O16, Ar40 and Fe56 hung this way (2.1–2.9 million retry lines in 4.7 h;
+  one task's `events.neut.root` was last written 32 min after it started); no ν task and no H1 task did.
+  Finished tasks print the line a few dozen times at most. 6.2.4 initializes the
+  counter (`int ntry = 0;`, `src/models/contrib/ht2p2h/src/HT2p2h.C`).
 - **NEUT 5.4.2 reports itself as 5.4.1** (`neut-config --version`, library
   suffix `.541`): the tag's `configure.ac` was not bumped. Likewise **6.2.4
   reports itself as 6.2.0**: its `CMakeLists.txt` says `project(NEUT VERSION 6.2.0)`.
