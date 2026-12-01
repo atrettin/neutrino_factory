@@ -100,6 +100,14 @@ differs from the 2.12.8 source tree's only in the MEC model choice, the
 charm/τ `DecayParticleWithCode` flags and `SetDiNucleonCode`, none of which
 enters a non-MEC cross section.
 
+**Usable up to ~300 GeV.** The splines end at 400 GeV, and `gevgen` with a flux
+reaching beyond that generates too few events below 400 GeV and none above it.
+With v3's flux (E^-2, 0.1–500 GeV, 1e6 events per job, `keystone_prod_v3_genie2_pilot`,
+2026-12-01), σ/E for ν_μ C12 agreed with G18_01a's within 1 % from 30 to 300 GeV,
+was 4 % high at 300–350 GeV, 29 % low at 350–390 GeV and 84 % low at
+390–400 GeV. No event had E > 400 GeV. `keystone_prod_v3_genie2` therefore
+caps GENIE 2's flux at 300 GeV.
+
 **DIS needs LHAPDF 5.** The `Default` parameter sets of `QPMDISStrucFunc.xml`
 and `AivazisCharmPXSecLO.xml` take their PDF from `genie::PDFLIB/GRVLO`, which
 reads `GRV98lo_patched` through LHAPDF 5 (`PDFLIB.xml`; the built-in
