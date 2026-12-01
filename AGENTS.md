@@ -26,8 +26,10 @@ Before running any of the commands below, ensure the correct environment is acti
        - Run `neutrino-factory` commands with `apptainer exec "$NF_IMAGE_ROOT/nf-base.sif" env PYTHONPATH="$PWD/src" python3 -m neutrino_factory.cli <command> ...`
        - Run `apptainer` and `bash` commands directly in the bare shell
      - If `apptainer` is NOT available: You're already inside a container
-       - If `neutrino-factory` is still not available: STOP and run `pip install -e ".[dev]"` to install the package and its requirements
-       - If `neutrino-factory` IS available: Continue with commands directly
+       - If `neutrino-factory` IS available: Continue with commands directly.
+       - Else if `/user/.local/bin/neutrino-factory` exists: `export PATH="/user/.local/bin:$PATH"` and continue with commands directly.
+       - Else if `python3 -m neutrino_factory.cli --help` works: run every `neutrino-factory <command>` as `python3 -m neutrino_factory.cli <command>`
+       - Else if `neutrino-factory` is still not available: STOP and run `pip install -e ".[dev]"` to install the package and its requirements
 
 - Lint: `pyright`
 - Test: `python -m pytest` (single file: `python -m pytest tests/test_<module>.py`)
