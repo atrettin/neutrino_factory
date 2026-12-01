@@ -24,6 +24,8 @@
 
 ARG GENIE_TAG=R-3_06_00
 ARG LHAPDF_VERSION=6.5.6
+ARG LHAPDF5_VERSION=5.9.1
+ARG LHAPDF5_SHA256=86b9b046d7f25627ce2aab6847ef1c5534972f4bae18de98225080cf5086919c
 ARG ROOT_VERSION=6.24.08
 ARG PYTHIA6_VERSION=6.4.28
 ARG PYTHIA6_SCRIPT_REF=R-3_06_00
@@ -34,6 +36,8 @@ FROM --platform=linux/amd64 ubuntu:22.04 AS builder
 
 ARG GENIE_TAG
 ARG LHAPDF_VERSION
+ARG LHAPDF5_VERSION
+ARG LHAPDF5_SHA256
 ARG ROOT_VERSION
 ARG PYTHIA6_VERSION
 ARG PYTHIA6_SCRIPT_REF
@@ -95,6 +99,29 @@ RUN curl -fsSL \
     make -j"${JOBS}" && \
     make install && \
     rm -rf "/tmp/LHAPDF-${LHAPDF_VERSION}" /tmp/lhapdf.tar.gz
+
+# ── LHAPDF 5 (GENIE 2 only) ───────────────────────────────────────────────────
+# GENIE 2's default DIS PDF, genie::PDFLIB/GRVLO (QPMDISStrucFunc.xml,
+# AivazisCharmPXSecLO.xml), reads GRV98lo_patched through LHAPDF 5. Built
+# without it, PDFLIB::AllPDFs returns an unfilled PDF_t, so every DIS cross
+# section and DIS kinematics draw uses garbage. gfortran >= 10 rejects the
+# argument mismatches in LHAPDF 5's Fortran (type and array size) except under -std=legacy.
+# /opt/lhapdf5 exists (empty) for GENIE 3 too, for the runtime-stage COPY.
+RUN mkdir -p /opt/lhapdf5 && \
+    case "${GENIE_TAG}" in \
+      R-2_*) curl -fsSL \
+               "https://lhapdf.hepforge.org/downloads/?f=old/lhapdf-${LHAPDF5_VERSION}.tar.gz" \
+               -o /tmp/lhapdf5.tar.gz && \
+             echo "${LHAPDF5_SHA256}  /tmp/lhapdf5.tar.gz" | sha256sum -c - && \
+             tar -xzf /tmp/lhapdf5.tar.gz -C /tmp && \
+             cd "/tmp/lhapdf-${LHAPDF5_VERSION}" && \
+             ./configure --prefix=/opt/lhapdf5 --disable-pyext --disable-octave --disable-doxygen \
+               FCFLAGS="-O2 -std=legacy" && \
+             make -j"${JOBS}" && \
+             make install && \
+             test -f /opt/lhapdf5/lib/libLHAPDF.so && \
+             cd / && rm -rf "/tmp/lhapdf-${LHAPDF5_VERSION}" /tmp/lhapdf5.tar.gz ;; \
+    esac
 
 # ── ROOT 6.24.08 ──────────────────────────────────────────────────────────────
 # ROOT 6.24 ships native TPythia6/libEGPythia6 — no external workaround needed.
@@ -159,8 +186,8 @@ RUN git clone --depth 1 --branch "${GENIE_TAG}" \
 # Set ROOT env explicitly instead of sourcing thisroot.sh: Docker RUN uses
 # /bin/sh (dash), and thisroot.sh is bash-only ("Bad substitution" under dash).
 # GENIE's configure only needs root-config on PATH and ROOTSYS set.
-# GENIE 2's configure predates the LHAPDF6/Pythia8 options; its DIS PDF (GRV98
-# LO) is built in, so it needs no LHAPDF at all.
+# GENIE 2's configure predates the LHAPDF6/Pythia8 options; it links LHAPDF 5
+# (built above) for its default DIS PDF.
 # Two GENIE 2 build fixes: Utils/AppInit.h uses an unqualified `string`, which
 # ROOT 6's dictionary generation no longer tolerates (no implicit `using
 # namespace std`), so it gets the declaration; and its top-level Makefile is not
@@ -171,11 +198,11 @@ RUN PYTHIA6_LIBDIR="$(find /opt/pythia6 -maxdepth 4 -name 'libPythia6.so' \
         -exec dirname {} \; | head -1)" && \
     export ROOTSYS=/opt/root && \
     export PATH="/opt/root/bin:${PATH}" && \
-    export LD_LIBRARY_PATH="/opt/root/lib:/opt/lhapdf6/lib:${PYTHIA6_LIBDIR}" && \
+    export LD_LIBRARY_PATH="/opt/root/lib:/opt/lhapdf6/lib:/opt/lhapdf5/lib:${PYTHIA6_LIBDIR}" && \
     export GENIE=/opt/genie && \
     cd /opt/genie && \
     case "${GENIE_TAG}" in \
-      R-2_*) PDF_OPTS="--disable-lhapdf" && \
+      R-2_*) PDF_OPTS="--enable-lhapdf --with-lhapdf-inc=/opt/lhapdf5/include --with-lhapdf-lib=/opt/lhapdf5/lib" && \
              sed -i 's|^#define _APP_INIT_UTILS_H_|#define _APP_INIT_UTILS_H_\n#include <string>\nusing std::string;|' \
                src/Utils/AppInit.h ;; \
       *) PDF_OPTS="--disable-lhapdf5 --enable-lhapdf6 --enable-pythia6 --disable-pythia8 \
@@ -190,7 +217,11 @@ RUN PYTHIA6_LIBDIR="$(find /opt/pythia6 -maxdepth 4 -name 'libPythia6.so' \
       --with-pythia6-lib="${PYTHIA6_LIBDIR}" && \
     { make -j"${JOBS}" || make -j"${JOBS}"; } && \
     test -d /opt/genie/config && test -d /opt/genie/data && \
-    test -x /opt/genie/bin/gevgen
+    test -x /opt/genie/bin/gevgen && \
+    case "${GENIE_TAG}" in \
+      R-2_*) grep -q '^GOPT_ENABLE_LHAPDF=YES' src/make/Make.config_no_paths && \
+             test -f data/evgen/pdfs/GRV98lo_patched.LHgrid ;; \
+    esac
 
 # ── GENIE Reweight + nf_genie_reweight ────────────────────────────────────────
 # neutrino-factory's universe reweighter (genie/nf_genie_reweight.cc), a driver
@@ -256,6 +287,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=builder /opt/root /opt/root
 COPY --from=builder /opt/genie /opt/genie
 COPY --from=builder /opt/lhapdf6 /opt/lhapdf6
+COPY --from=builder /opt/lhapdf5 /opt/lhapdf5
 COPY --from=builder /opt/pythia6 /opt/pythia6
 
 ENV GENIE=/opt/genie
@@ -268,11 +300,15 @@ ENV PATH=/opt/genie/bin:/opt/root/bin:$PATH
 RUN PYTHIA6_LIBDIR="$(find /opt/pythia6 -maxdepth 4 -name 'libPythia6.so' \
         -exec dirname {} \; | head -1)" && \
     printf '%s\n' "${PYTHIA6_LIBDIR}" > /etc/ld.so.conf.d/pythia6.conf && \
-    printf '%s\n' /opt/genie/lib /opt/root/lib /opt/lhapdf6/lib \
+    printf '%s\n' /opt/genie/lib /opt/root/lib /opt/lhapdf6/lib /opt/lhapdf5/lib \
       > /etc/ld.so.conf.d/genie.conf && \
     ldconfig
 
-ENV LD_LIBRARY_PATH=/opt/genie/lib:/opt/root/lib:/opt/lhapdf6/lib
+ENV LD_LIBRARY_PATH=/opt/genie/lib:/opt/root/lib:/opt/lhapdf6/lib:/opt/lhapdf5/lib
+# GENIE 2's LHAPDF 5 reads GRV98lo_patched.LHgrid from here. An ENV cannot be
+# conditional, so GENIE 3 images get it too. Their LHAPDF 6 searches it as well,
+# but it holds only this LHAPDF 5 grid file, which is no LHAPDF 6 set directory.
+ENV LHAPATH=/opt/genie/data/evgen/pdfs
 
 WORKDIR /work
 CMD ["/bin/bash"]

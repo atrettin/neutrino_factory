@@ -100,6 +100,45 @@ differs from the 2.12.8 source tree's only in the MEC model choice, the
 charm/τ `DecayParticleWithCode` flags and `SetDiNucleonCode`, none of which
 enters a non-MEC cross section.
 
+**DIS needs LHAPDF 5.** The `Default` parameter sets of `QPMDISStrucFunc.xml`
+and `AivazisCharmPXSecLO.xml` take their PDF from `genie::PDFLIB/GRVLO`, which
+reads `GRV98lo_patched` through LHAPDF 5 (`PDFLIB.xml`; the built-in
+`genie::GRV98LO` is only the `Optional` set). The wrappers set `LHAPATH` to
+`$GENIE/data/evgen/pdfs`, which holds that grid; with LHAPDF enabled and no
+`LHAPATH`, GENIE exits (`PDFLIB::Initialize`). Built without LHAPDF,
+`PDFLIB::AllPDFs` returns its `PDF_t` unfilled and nothing fails. Instead, every DIS
+cross section and every DIS kinematics draw uses uninitialised memory. In such a
+build, `gmkspl` gave ν_μ CC DIS splines that were zero or ~10³⁹ for C12, Pb207 and W184
+alike, and `gevgen` with the FNAL splines gave C12 DIS events above 10 GeV with
+median x = 0.43 (90th percentile 0.84), where GENIE 3.04/3.06 give 0.21 (0.47)
+(1000 events, E^-2 over 0.1–500 GeV, 2026-11-27). With LHAPDF 5, `gmkspl`'s
+ν_μ CC DIS splines for C12 (30 knots, up to 100 GeV) agree with
+`gxspl-FNALsmall.xml` to 0.2 %: σ/E summed over the 8 quark splines is 0.101,
+0.562 and 0.614 × 10⁻³⁸ cm²/GeV per nucleon at 1.2, 11 and 100 GeV in both
+(2026-12-01).
+
+**Tungsten is computed, not downloaded.** No 2.12.8 spline file from FNAL has a
+tungsten isotope: `gxspl-FNALbig.xml` lists 113 targets, none with Z = 74, and
+without a W184 spline `gevgen` aborts (`GEVGDriver.cxx:492: Assertion
+'fUseSplines' failed`). `setup/make_genie2_w184_splines.sh` computes W184 with
+`gmkspl` inside `nf-base.sif` and appends it to the staged `xsecs.xml` (the
+original is kept as `xsecs.xml.orig`). It covers all six flavours over
+0.01–400 GeV like the FNAL file, but with 200 knots instead of 500, and uses the
+`Default` generator list split into 11 sub-lists, so each flavour runs as
+independent processes. Before appending, it checks that, per flavour, the W184
+process names equal Pb207's in the staged file, and that the summed cross
+section at 400 GeV is 0.75–1.05 times Pb207's (A ratio 0.89); splines from a
+payload without a working PDF have the right names and fail the second check.
+It refuses to run on a payload without LHAPDF 5. The resonance and DIS pieces
+take the longest: at `gmkspl`'s minimum of 30 knots the resonance pieces took
+~45 min each with all 66 processes running on `odslserv01`, and one ν_μ CC DIS
+piece for C12 up to 100 GeV took 26 min running alone.
+Finished pieces are kept under `$NF_WORK_ROOT/genie2_w184_splines`, and every run
+appends to the W184-free `xsecs.xml.orig`, so rerunning the script after deleting
+some pieces replaces the W184 splines with recomputed ones. Re-staging with
+`download_genie_xsec.sh --force` drops the W184 splines; rerunning the script
+restores them from the kept pieces.
+
 ### Probes
 
 The shipped `gxspl-NUsmall.xml` has splines for ν_e, ν̄_e, ν_μ and ν̄_μ only. A ν_τ
@@ -668,8 +707,12 @@ test compares it with the payload wherever the payload is present.
   `GENIE_TAG`, so every GENIE version shares those (slow) Docker layers. Pythia6
   is built with R-3_06_00's `build_pythia6.sh`, fetched by URL: R-2_12_8's older
   copy fails to link.
-- **GENIE 2 builds** with `--disable-lhapdf` (its DIS PDF, GRV98 LO, is built
-  in; its configure predates the LHAPDF6/Pythia8 options) and two fixes:
+- **GENIE 2 builds against LHAPDF 5.9.1** (`--enable-lhapdf`, installed to
+  `/opt/lhapdf5`; its configure predates the LHAPDF6 option), which its default
+  DIS PDF needs ([GENIE 2](#genie-2-r-2_12_8)). LHAPDF 5's Fortran builds with
+  gfortran 11 only under `-std=legacy`: `-fallow-argument-mismatch` alone leaves arrays passed shorter than the dummy argument (`wrapacfgpg.f`) an error. The build fails unless
+  GENIE's `Make.config_no_paths` records `GOPT_ENABLE_LHAPDF=YES`. GENIE 3
+  images carry an empty `lhapdf5/`. It takes two more fixes:
   `Utils/AppInit.h` gets `#include <string>` / `using std::string;`, because
   ROOT 6's dictionary generation fails on its unqualified `string`; and a failed
   `make -j` is rerun, because its top-level Makefile links the apps before their
@@ -847,7 +890,10 @@ the same config. No event is labelled `mec` (labels: `qel` 40.4%, `res` 36.3%,
 | R-3_06_00 `G18_10a_02_11a` | 0.605 | 1.273 | 2.037 | 3.109 |
 
 The inclusive totals agree within the 2000-event statistics; the channel mix
-differs as the models do (G18_10a_02_11a has 8.1% `mec`).
+differs as the models do (G18_10a_02_11a has 8.1% `mec`). The totals come from
+the FNAL splines, so this does not test DIS kinematics, which were wrong in the
+build this ran on (no LHAPDF 5, [GENIE 2](#genie-2-r-2_12_8)). The LHAPDF 5
+build has not been validated yet.
 
 ### MaCCQE closure
 
