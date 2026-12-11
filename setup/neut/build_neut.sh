@@ -53,6 +53,13 @@ endif()') >/dev/null 2>&1; then
     python3 -m pip install --no-cache-dir "cmake>=3.17,<4"
     hash -r
   fi
+  # NEUT recognizes pure hydrogen only as numatom 1, numbndp 0, numbndn 0,
+  # numfrep 1 (nesetfgparams.F), but the TOML reader derives numbndn as
+  # numatom - numbndp and so can only express it as a bound neutron plus a free
+  # proton. Keep numbndn 0 for exactly that target. Unfixed upstream as of 6.3.0.
+  sed -i 's/^    neuttarget.numbndn = neuttarget.numatom - neuttarget.numbndp;$/    neuttarget.numbndn = (neuttarget.numatom == 1 \&\& neuttarget.numbndp == 0 \&\& neuttarget.numfrep == 1) ? 0 : neuttarget.numatom - neuttarget.numbndp;/' \
+    "$BUILD/src/config/readcard.cc"
+  grep -q 'neuttarget.numfrep == 1) ? 0 :' "$BUILD/src/config/readcard.cc"
   # DOWNLOAD_DATA: the ED-RMF tables come from the private neut-devel/neut-data repo (no access); only QE model "rmf" needs them.
   # WERROR: NEUT's -Werror is tuned to its CI's compilers, not this gcc 11.
   # NUHEPMC: we read the neutroot output only (it is the one nf_flatten.C reads).

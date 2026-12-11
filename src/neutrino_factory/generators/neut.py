@@ -354,6 +354,15 @@ class NeutAdapter(GeneratorAdapter):
             actual = flat
         else:
             actual = Path(raw_output_path)
+            if not actual.exists():
+                # neutroot2 stops with exit status 0 on input it rejects (e.g. an
+                # unsupported target or flavour), so this is where that surfaces.
+                raise RuntimeError(
+                    f"neutroot2 wrote no {RAW_OUTPUT} in {work_dir} although it exited "
+                    "successfully; NEUT stops this way on input it rejects (e.g. "
+                    "'This target, IZ= 74 is not supported yet'). The reason is the "
+                    "last lines of the task's stdout log."
+                )
 
         try:
             return NeutNormalizer().normalize(

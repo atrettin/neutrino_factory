@@ -68,8 +68,9 @@ staging step: the cross-section tables ship inside the payload.
   `b25` are therefore different physics models.
 - **Any flux works.** NEUT is handed a 1000-bin log-spaced histogram the
   framework writes ([Implementation](#flux)).
-- **Targets are pure nuclei** (`NEUT-NUMFREP 0`), so channels that need a free
-  proton never fire ([Weak current](#weak-current)).
+- **Targets are pure nuclei, except H1, which is one free proton.** Channels that
+  need a free proton fire on H1 only ([Weak current](#weak-current)). NEUT 6.2.4
+  runs H1 through a one-line source patch ([Hydrogen](#hydrogen)).
 - **Seeds give independent chunks; only NEUT 6 gives bit-exact reruns.** Under
   5.7.0 a chunk re-run with the same seed produces a statistically equivalent,
   not identical, event set ([Known limitations](#known-limitations)). 6.2.4
@@ -215,10 +216,25 @@ NEUT has no reweight support in this framework.
   distribution rising towards 1. Negligible below ~5 GeV, clearly biased by
   10–20 GeV; QE, 2p2h, RES and multi-π are unaffected. Fixed in NEUT 5.9.0
   ([upstream issue 4](#upstream-issues), [Validation](#dis-lepton-angle-cut)).
-  5.4.2's `nejet.F` has no forward cut, only a backward one (`COSTH < -0.75`),
-  and 6.2.4's (`src/models/MPiDIS/nejet.F`) keeps only the backward cut
-  `RFCOSTH < -0.999`; this is read from the source, and neither version's
-  high-energy DIS kinematics have been measured.
+  5.4.2's `nejet.F` has no forward cut, only a backward one (`COSTH < -0.75`);
+  its high-energy DIS kinematics have not been measured.
+- **NEUT 5.4.2 rejects W184 and ν_τ**, and exits with status 0 when it does:
+  `This target, IZ= 74 is not supported yet, see nesetfgparams.F` and
+  `IDPT in the card was set to 16 but this should be +-12, +-14` (pilot
+  `keystone_prod_v3_neut_pilot` and local runs, 2026-12-01). No `events.neut.root`
+  is written, and the adapter fails the task with "neutroot2 wrote no
+  events.neut.root". 5.7.0 generates no events on W184 either. 6.2.4 runs W184
+  for ν_e and ν_μ. 6.2.4 ν_τ on H1 ran 69 minutes of CPU without writing an event
+  (local, 2026-12-01); its nuclear targets were not tested.
+- **NEUT 5.4.2 can hang forever in 2p2h for antineutrinos.** `HT2p2h::GenerateVectors`
+  (`src/ht2p2h/src/HT2p2h.C`) declares its retry counter `int ntry;` without
+  initializing it, and gives up only after `ntry > 10`; starting from a negative
+  garbage value it loops on `HT2p2h: Retry different R` for up to ~2³¹ tries. In
+  `keystone_prod_v3_neut_pilot` (1e5 events per task) 20 of the 80 ν̄_μ/ν̄_e tasks
+  on C12, O16, Ar40 and Fe56 hung this way (2.1–2.9 million retry lines in 4.7 h;
+  one task's `events.neut.root` was last written 32 min after it started); no ν task and no H1 task did.
+  Finished tasks print the line a few dozen times at most. 6.2.4 initializes the
+  counter (`int ntry = 0;`, `src/models/contrib/ht2p2h/src/HT2p2h.C`).
 - **NEUT 5.4.2 reports itself as 5.4.1** (`neut-config --version`, library
   suffix `.541`): the tag's `configure.ac` was not bumped. Likewise **6.2.4
   reports itself as 6.2.0**: its `CMakeLists.txt` says `project(NEUT VERSION 6.2.0)`.
@@ -407,13 +423,47 @@ for a given beam sign. Slot numbers are not mode numbers
 | 29 | CC diffractive → **15** | CC diffractive → **15** |
 | 30 | NC diffractive → **35** | NC diffractive → **35** |
 
-**Slots that never fire in production.** ν slot 22 has no channel. ν slot 11
-(NC elastic on a free proton) needs free protons. Slots 29/30 (diffractive) need
-free protons *and* `NEUT-DIFPI 1`. The framework's targets are pure nuclei
-(`NEUT-NUMFREP 0`) and it never sets `NEUT-DIFPI` (default 0), so modes 15 and 35
-cannot occur. Enabling any of these slots alone aborts the run with "Calculated
-an empty event rate histogram … Looks like there's no cross-section in your
-provided energy range!".
+**Slots that fire only on H1.** ν slot 22 has no channel and never fires. ν slot
+11 (NC elastic on a free proton) and slots 29/30 (diffractive, modes 15 and 35)
+need free protons, which only H1 has. `NEUT-DIFPI` does not gate diffraction: its
+default 0 selects the Rein model with a W cut, and 1 the same model without the
+cut (`difcrsne.F` in 5.4.2, 5.7.0 and 6.2.4). On any other target, enabling one
+of these slots alone aborts the run with "Calculated an empty event rate
+histogram … Looks like there's no cross-section in your provided energy range!".
+
+### Hydrogen
+
+NEUT has no one-nucleon nucleus. Hydrogen is a free proton, as in NEUT's own
+`neut_5.4.0_nd5_H2O.card` (`NUMBNDP 8, NUMBNDN 8, NUMFREP 2, NUMATOM 16`, with
+`NUMATOM` the mass number of the atom heavier than hydrogen). Free-proton events
+get `IBOUND = 0` (`neapivct.F`) and skip the nuclear effects (`neffect.F`).
+`nesetfgparams.F` recognizes a pure-hydrogen target only as `NUMBNDP 0, NUMBNDN 0,
+NUMFREP 1, NUMATOM 1` and then skips the nuclear setup. `NeutTranslator` writes
+exactly that for H1 (`_free_protons`), and every other target as a pure nucleus
+with `NUMFREP 0`. Three failures shaped the H1 card:
+
+- **One bound proton aborts.** `NUMBNDP 1, NUMFREP 0, NUMATOM 1` takes the
+  one-proton Fermi-gas branch, and the nucleon-rescattering setup then indexes an
+  empty density table: `nrrodis.F:23: Index '0' of dimension 1 of array 'probm'
+  below lower bound of 1` (reproduced with 5.4.2).
+- **5.4.2's 2p2h model exits on A=1.** 5.4.2 adds the 2p2h cross section for
+  every target. Its default model, the hadron tensor (`MDL2P2H 2`), looks up the
+  tensor for nucleus `NUMATOM` and exits with `HT2p2h Error: nuclei 1 not
+  available`. The NEUT 5 card for H1 therefore sets `NEUT-MDL2P2H 1`. The Nieves
+  tables return zero below A = 10 (`fnmec_nieves.F`), which is right for a free
+  proton. 5.7.0 and 6.2.4 return zero for ≤ 1 bound nucleon before choosing a
+  model (`fnmec_select.F`), so the key changes nothing there.
+- **NEUT 6's TOML reader cannot express pure hydrogen.** `readcard.cc` derives
+  `numbndn = num_nucleons − num_bound_protons`, so `num_nucleons 1,
+  num_bound_protons 0, num_free_protons 1` becomes a bound neutron plus a free
+  proton, and `num_nucleons 0` stops in `nesetfgparams.F` ("IZ= 0 is not
+  supported yet"). The named targets are C, O, CH, H2O, Fe and Pb only.
+  `build_neut.sh` patches `readcard.cc` to keep `numbndn` at 0 for exactly the
+  pure-hydrogen combination, and fails the build if the line no longer matches.
+  6.3.0 and `develop` have the same reader ([Upstream issues](#upstream-issues)).
+
+Composite targets such as H2O and CH are unaffected: `NUMATOM` is the heavier
+nucleus, so the derived `numbndn` is right and its 2p2h tensor exists.
 
 ### Flattening (`nf_flatten.C`)
 
@@ -604,6 +654,19 @@ Missing FileEntry for /opt/neut-src/neutclass/*.h`. The image has no NEUT source
 tree, so Cling cannot autoload; the macro still compiles because the wrapper
 passes `NF_NEUT_INCDIR`.
 
+## NEUT 6
+
+NEUT 6 is a `code_version` of this generator, not a separate one
+([../design_decisions.md](../design_decisions.md), 2026-11). Compared against the
+5.4.2 source:
+
+| Area | NEUT 6.2.4 | Effect here |
+|---|---|---|
+| Build | CMake ≥ 3.17 from the repository root. CERNLIB 2005 is bundled (`ext/cernlib2005`); toml11, FortModGen, NucDeEx and Eigen are fetched at configure time. Installs to the same `bin`, `lib`, `include`, `share/neut/{crsdat,Cards}` layout, except that the Bodek-Yang tables moved to `crsdat/BY/`. | `build_neut.sh` takes a CMake branch when the tree has a top-level `CMakeLists.txt`. It patches `readcard.cc` so that a card can declare pure hydrogen ([Hydrogen](#hydrogen)), and turns off `NEUT_DOWNLOAD_DATA`, `NEUT_WERROR_ENABLED` and NuHepMC. `NEUT_DOWNLOAD_DATA` adds only an install step that runs `src/utils/CLI/neut-fetch-data --model ED-RMF`, which clones the private `neut-devel/neut-data` repository (or fetches from it with a `GITHUB_TOKEN`) into `crsdat/rmfData/tensors/`; the RMF code is compiled either way, but without the tables QE `model = "rmf"` cannot run ([Known limitations](#known-limitations)). `neut-fetch-data` is not installed into `bin/`. NEUT raises its C++ standard to ROOT's (17). |
+| Card | TOML (`neutroot2 card.toml out.root`), merged key by key onto `$NEUT_CARDS/NEUT.Defaults.toml` (`toml_h::update_table`). | `NeutTranslator._toml_card` writes only the framework's keys, rendered by `render_toml`. Each mirrors a NEUT 5 card key: probe `species`, `energy_histogram = ["flux.root", "nf_flux", "gev"]`, target nucleon counts, `rng_seed = "file"`, FSI on. |
+| Output | Defaults to NuHepMC; `output_format = "neutroot"` gives the same `neuttree` of NeutVect (ClassDef 6 → 8, members only added). The dictionary library is now `libNEUTROOTClass`. | The card pins `neutroot`. `nf_flatten.C` loads whichever of the two libraries exists. |
+| Modes, flux, seed | Same `nemodsel` mode table, same `Ufm2TH1dist` sampling and histogram names, same `nerdseed` reading `$RANFILE`. | Normalizer, `compute_xsec_weight` and the seed file are unchanged. |
+| Physics defaults | QE: Benhar spectral function (`"rome"`), plus new FSI and de-excitation options. | `config_version: b25` adopts them and overrides only `pauli_blocking_fsi` ([NEUT 6 model sets](#neut-6-model-sets)). |
 ## Design notes
 
 ### A payload extracted from a published image
@@ -782,6 +845,35 @@ up 39% of CC events, against 34% in 5.4.2. The QE model differs between NEUT 5's
 `default` and NEUT 6's defaults ([NEUT 6 model sets](#neut-6-model-sets)), but
 no run has isolated it as the cause.
 
+### Hydrogen target
+
+NEUT 5.4.2 and 5.7.0-nuint2024 (`config_version: default`) and 6.2.4 (`b25`,
+patched build), H1, numu and numubar, inclusive current, E^-2 over 0.1–500 GeV,
+2000 events per job, run end to end with `submit --executor local` (5.x
+2026-11-25, 6.2.4 2026-11-27). The 5.4.2 card without `NEUT-MDL2P2H 1` exits as
+described in [Hydrogen](#hydrogen). With it:
+
+- Every event's struck nucleon is a proton at rest (`E = 0.938272 GeV`, zero
+  momentum; 5.4.2 ν_μ, flattened tree).
+- No mode that needs a neutron or a nucleus occurs (1, 2, 12, 13, 16, 31, 33).
+  The modes are 11, 15, 21, 26, 32, 34, 35, 39, 41, 43, 46 and 51 (same run).
+  6.2.4 ν_μ shows none of them either, so the patched reader leaves no bound
+  neutron.
+- σ/E in 10⁻³⁸ cm²/GeV, from `xsec_weight` averaged in log E:
+
+| | 0.5–1 | 1–2 | 2–5 | 5–10 | 10–50 | 50–500 GeV |
+|---|---|---|---|---|---|---|
+| ν_μ CC 5.4.2 | 0.391 | 0.440 | 0.456 | 0.405 | 0.482 | 0.474 |
+| ν_μ CC 5.7.0 | 0.353 | 0.498 | 0.475 | 0.461 | 0.497 | 0.460 |
+| ν̄_μ CC 5.4.2 | 0.527 | 0.454 | 0.511 | 0.451 | 0.398 | 0.384 |
+| ν̄_μ CC 5.7.0 | 0.518 | 0.427 | 0.451 | 0.499 | 0.373 | 0.386 |
+| ν_μ CC 6.2.4 | 0.296 | 0.531 | 0.514 | 0.481 | 0.459 | 0.496 |
+| ν̄_μ CC 6.2.4 | 0.478 | 0.546 | 0.456 | 0.478 | 0.395 | 0.374 |
+
+Each bin holds 160–620 events (5–8 % statistical error). The three versions
+agree within that, except 6.2.4 ν_μ at 0.5–1 GeV, about 20 % below 5.x. 6.2.4
+runs the `b25` model set, not 5.x's `default`.
+
 ### Slot mapping
 
 NEUT 5.7.0, C12 plus 1 free proton, numu/numubar, E^-2 over 0.5–8 GeV. Each slot
@@ -791,10 +883,8 @@ one mode. Deriving each slot's current from its mode reproduces
 `CRS_SLOT_CURRENTS` for all 30 ν and 30 ν̄ slots, and confirms the slots the card
 labels only "coherent" (ν 14/15, ν̄ 15/16) as CC-then-NC. A separate run
 confirmed that `evtrt` follows the mask.
-
-> **Unverified:** the table lists slots 29/30 producing modes 15/35, which needs
-> `NEUT-DIFPI 1`; the measurement setup presumably enabled it, but this is not
-> recorded.
+The free proton is what lets slots 11 and 29/30 fire here; diffraction does not
+need `NEUT-DIFPI 1` ([Weak current](#weak-current)).
 
 ### Flattener
 
@@ -931,3 +1021,9 @@ Issues 1–3 are not reported, and their causes are unconfirmed.
    generated `Streamer` reads each `TObjArray*` with `operator>>` (seen in the
    disassembly of `libNEUTClass.so`) instead of in place. `nf_flatten.C` works
    around it ([Flattening](#flattening-nf_flattenc)). Not reported.
+6. **NEUT 6's TOML card cannot declare a pure-hydrogen target.** `readcard.cc`
+   derives `numbndn = num_nucleons − num_bound_protons`, which cannot produce the
+   `numatom 1, numbndp 0, numbndn 0, numfrep 1` target that `nesetfgparams.F`
+   and `fnelspau_select.F` treat as hydrogen. Still so in 6.3.0 and on
+   `develop` (2026-11). `build_neut.sh` patches it ([Hydrogen](#hydrogen)). Not
+   reported.

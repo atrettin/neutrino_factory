@@ -311,6 +311,19 @@ class NeutAdapterNormalizeTests(unittest.TestCase):
 
             flatten.assert_not_called()
 
+    def test_normalize_names_neutroot2_when_it_wrote_nothing(self) -> None:
+        """NEUT exits 0 on a target it rejects; the error must say so, not 'No such file'."""
+        adapter = NeutAdapter(_config())
+        with tempfile.TemporaryDirectory() as tmpdir:
+            work_dir = Path(tmpdir)
+            with self.assertRaisesRegex(RuntimeError, "neutroot2 wrote no events.neut.root"):
+                adapter.normalize_output(
+                    work_dir / "chunk.json",
+                    work_dir / "out.h5",
+                    {"code_version": CODE_VERSION},
+                    "slurm",
+                )
+
     def test_normalize_falls_back_to_stub_json(self) -> None:
         config = _config()
         adapter = NeutAdapter(config)

@@ -23,6 +23,8 @@ Stage: builder
 %arguments
     GENIE_TAG=R-3_06_00
     LHAPDF_VERSION=6.5.6
+    LHAPDF5_VERSION=5.9.1
+    LHAPDF5_SHA256=86b9b046d7f25627ce2aab6847ef1c5534972f4bae18de98225080cf5086919c
     ROOT_VERSION=6.24.08
     PYTHIA6_VERSION=6.4.28
     GENIE_REWEIGHT_TAG=R-1_04_02
@@ -102,6 +104,33 @@ Stage: builder
     cd /
     rm -rf "/tmp/LHAPDF-{{ LHAPDF_VERSION }}" /tmp/lhapdf.tar.gz
 
+    # ── LHAPDF 5 (GENIE 2 only) ───────────────────────────────────────────────
+    # GENIE 2's default DIS PDF, genie::PDFLIB/GRVLO (QPMDISStrucFunc.xml,
+    # AivazisCharmPXSecLO.xml), reads GRV98lo_patched through LHAPDF 5. Built
+    # without it, PDFLIB::AllPDFs returns an unfilled PDF_t, so every DIS cross
+    # section and DIS kinematics draw uses garbage. gfortran >= 10 rejects the
+    # argument mismatches in LHAPDF 5's Fortran (type and array size) except under -std=legacy.
+    # /opt/lhapdf5 exists (empty) for GENIE 3 too, for the stage-2 %files copy.
+    mkdir -p /opt/lhapdf5
+    case "{{ GENIE_TAG }}" in
+    R-2_*)
+        rm -rf "/tmp/lhapdf-{{ LHAPDF5_VERSION }}" /tmp/lhapdf5.tar.gz
+        curl -fsSL \
+            "https://lhapdf.hepforge.org/downloads/?f=old/lhapdf-{{ LHAPDF5_VERSION }}.tar.gz" \
+            -o /tmp/lhapdf5.tar.gz
+        echo "{{ LHAPDF5_SHA256 }}  /tmp/lhapdf5.tar.gz" | sha256sum -c -
+        tar -xzf /tmp/lhapdf5.tar.gz -C /tmp
+        cd "/tmp/lhapdf-{{ LHAPDF5_VERSION }}"
+        ./configure --prefix=/opt/lhapdf5 --disable-pyext --disable-octave --disable-doxygen \
+            FCFLAGS="-O2 -std=legacy"
+        make -j"{{ JOBS }}"
+        make install
+        test -f /opt/lhapdf5/lib/libLHAPDF.so
+        cd /
+        rm -rf "/tmp/lhapdf-{{ LHAPDF5_VERSION }}" /tmp/lhapdf5.tar.gz
+        ;;
+    esac
+
     # ── ROOT ──────────────────────────────────────────────────────────────────
     # Pythia6 detection: ROOT's FindPythia6 honours PYTHIA6_DIR (parent of lib/)
     # and requires an include anchor named general_pythia.inc, which GENIE's
@@ -159,16 +188,16 @@ Stage: builder
         -exec dirname {} \; | head -1)"
     export ROOTSYS=/opt/root
     export PATH="/opt/root/bin:${PATH}"
-    export LD_LIBRARY_PATH="/opt/root/lib:/opt/lhapdf6/lib:${PYTHIA6_LIBDIR}"
+    export LD_LIBRARY_PATH="/opt/root/lib:/opt/lhapdf6/lib:/opt/lhapdf5/lib:${PYTHIA6_LIBDIR}"
     export GENIE=/opt/genie
     cd /opt/genie
-    # GENIE 2's configure predates the LHAPDF6/Pythia8 options; its DIS PDF
-    # (GRV98 LO) is built in, so it needs no LHAPDF at all.
+    # GENIE 2's configure predates the LHAPDF6/Pythia8 options; it links
+    # LHAPDF 5 (built above) for its default DIS PDF.
     # GENIE 2 also needs `string` declared in Utils/AppInit.h for ROOT 6's
     # dictionary generation, and a rerun of make, whose top level is not -j
     # safe (see setup/Dockerfile.genie).
     case "{{ GENIE_TAG }}" in
-        R-2_*) PDF_OPTS="--disable-lhapdf"
+        R-2_*) PDF_OPTS="--enable-lhapdf --with-lhapdf-inc=/opt/lhapdf5/include --with-lhapdf-lib=/opt/lhapdf5/lib"
                sed -i 's|^#define _APP_INIT_UTILS_H_|#define _APP_INIT_UTILS_H_\n#include <string>\nusing std::string;|' \
                    src/Utils/AppInit.h ;;
         *) PDF_OPTS="--disable-lhapdf5 --enable-lhapdf6 --enable-pythia6 --disable-pythia8
@@ -184,6 +213,10 @@ Stage: builder
     make -j"{{ JOBS }}" || make -j"{{ JOBS }}"
     test -d /opt/genie/config && test -d /opt/genie/data
     test -x /opt/genie/bin/gevgen
+    case "{{ GENIE_TAG }}" in
+        R-2_*) grep -q '^GOPT_ENABLE_LHAPDF=YES' src/make/Make.config_no_paths
+               test -f data/evgen/pdfs/GRV98lo_patched.LHgrid ;;
+    esac
 
     # ── GENIE Reweight + nf_genie_reweight ────────────────────────────────────
     # Same as the Dockerfile's step: build Reweight in place against $GENIE, link
@@ -237,6 +270,7 @@ Stage: final
     /opt/root /opt/nf/generators/genie/{{ GENIE_TAG }}/root
     /opt/genie /opt/nf/generators/genie/{{ GENIE_TAG }}/genie
     /opt/lhapdf6 /opt/nf/generators/genie/{{ GENIE_TAG }}/lhapdf6
+    /opt/lhapdf5 /opt/nf/generators/genie/{{ GENIE_TAG }}/lhapdf5
     /opt/pythia6 /opt/nf/generators/genie/{{ GENIE_TAG }}/pythia6
 
 %post
@@ -277,7 +311,10 @@ py6lib="$(find "$prefix"/pythia6 -maxdepth 4 -name 'libPythia6.so' -exec dirname
 export GENIE="$prefix/genie"
 export ROOTSYS="$prefix/root"
 export PATH="$GENIE/bin:$ROOTSYS/bin:${PATH}"
-export LD_LIBRARY_PATH="$GENIE/lib:$ROOTSYS/lib:$prefix/lhapdf6/lib${py6lib:+:$py6lib}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LD_LIBRARY_PATH="$GENIE/lib:$ROOTSYS/lib:$prefix/lhapdf6/lib:$prefix/lhapdf5/lib${py6lib:+:$py6lib}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+# GENIE 2's LHAPDF 5 reads GRV98lo_patched.LHgrid from here. Not set for GENIE 3,
+# whose LHAPDF 6 also falls back to LHAPATH.
+if [[ -e "$prefix/lhapdf5/lib/libLHAPDF.so" ]]; then export LHAPATH="$GENIE/data/evgen/pdfs"; fi
 exec "$GENIE/bin/$self" "$@"
 EOF
     chmod +x "$PREFIX/bin/$gbin"
@@ -298,11 +335,17 @@ EOF
     export GENIE=/opt/nf/generators/genie/{{ GENIE_TAG }}/genie
     export ROOTSYS=/opt/nf/generators/genie/{{ GENIE_TAG }}/root
     export PATH=/opt/nf/generators/genie/{{ GENIE_TAG }}/bin:/opt/nf/generators/genie/{{ GENIE_TAG }}/genie/bin:/opt/nf/generators/genie/{{ GENIE_TAG }}/root/bin:$PATH
-    export LD_LIBRARY_PATH=/opt/nf/generators/genie/{{ GENIE_TAG }}/genie/lib:/opt/nf/generators/genie/{{ GENIE_TAG }}/root/lib:/opt/nf/generators/genie/{{ GENIE_TAG }}/lhapdf6/lib
+    export LD_LIBRARY_PATH=/opt/nf/generators/genie/{{ GENIE_TAG }}/genie/lib:/opt/nf/generators/genie/{{ GENIE_TAG }}/root/lib:/opt/nf/generators/genie/{{ GENIE_TAG }}/lhapdf6/lib:/opt/nf/generators/genie/{{ GENIE_TAG }}/lhapdf5/lib
+    if [ -e /opt/nf/generators/genie/{{ GENIE_TAG }}/lhapdf5/lib/libLHAPDF.so ]; then
+        export LHAPATH=/opt/nf/generators/genie/{{ GENIE_TAG }}/genie/data/evgen/pdfs
+    fi
 
 %test
     test -x /opt/nf/generators/genie/{{ GENIE_TAG }}/bin/gevgen
     test -x /opt/nf/generators/genie/{{ GENIE_TAG }}/genie/bin/gevgen
+    case "{{ GENIE_TAG }}" in
+        R-2_*) test -f /opt/nf/generators/genie/{{ GENIE_TAG }}/lhapdf5/lib/libLHAPDF.so ;;
+    esac
     # nf_genie_reweight only where the descriptor lists it (tags with Reweight).
     if grep -q '"nf_genie_reweight"' /opt/nf/generators/genie/{{ GENIE_TAG }}/nf-payload.json; then
         test -x /opt/nf/generators/genie/{{ GENIE_TAG }}/bin/nf_genie_reweight
